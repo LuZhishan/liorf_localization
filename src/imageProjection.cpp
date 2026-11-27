@@ -1,5 +1,8 @@
 #include "utility.h"
 #include "liorf_localization/cloud_info.h"
+#ifdef LIORF_WITH_LIVOX
+#include <livox_ros_driver2/CustomMsg.h>
+#endif
 // <!-- liorf_localization_yjz_lucky_boy -->
 struct VelodynePointXYZIRT
 {
@@ -68,6 +71,9 @@ private:
     std::mutex odoLock;
 
     ros::Subscriber subLaserCloud;
+#ifdef LIORF_WITH_LIVOX
+    ros::Subscriber subLivoxCloud;
+#endif
     ros::Publisher  pubLaserCloud;
     
     ros::Publisher pubExtractedCloud;
@@ -114,7 +120,19 @@ public:
     {
         subImu        = nh.subscribe<sensor_msgs::Imu>(imuTopic, 2000, &ImageProjection::imuHandler, this, ros::TransportHints().tcpNoDelay());
         subOdom       = nh.subscribe<nav_msgs::Odometry>(odomTopic+"_incremental", 2000, &ImageProjection::odometryHandler, this, ros::TransportHints().tcpNoDelay());
-        subLaserCloud = nh.subscribe<sensor_msgs::PointCloud2>(pointCloudTopic, 5, &ImageProjection::cloudHandler, this, ros::TransportHints().tcpNoDelay());
+        if (sensor == SensorType::LIVOX_CUSTOM)
+        {
+#ifdef LIORF_WITH_LIVOX
+            subLivoxCloud = nh.subscribe<livox_ros_driver2::CustomMsg>(pointCloudTopic, 5, &ImageProjection::livoxCloudHandler, this, ros::TransportHints().tcpNoDelay());
+#else
+            ROS_ERROR("sensor 'livox_custom' requires liorf_localization to be built with livox_ros_driver2!");
+            ros::shutdown();
+#endif
+        }
+        else
+        {
+            subLaserCloud = nh.subscribe<sensor_msgs::PointCloud2>(pointCloudTopic, 5, &ImageProjection::cloudHandler, this, ros::TransportHints().tcpNoDelay());
+        }
 
         pubExtractedCloud = nh.advertise<sensor_msgs::PointCloud2> ("liorf_localization/deskew/cloud_deskewed", 1);
         pubLaserCloudInfo = nh.advertise<liorf_localization::cloud_info> ("liorf_localization/deskew/cloud_info", 1);
@@ -202,6 +220,43 @@ public:
         resetParameters();
     }
 
+#ifdef LIORF_WITH_LIVOX
+    // 将 livox_ros_driver2/CustomMsg 转为带 ring/time 字段的 PointCloud2，复用后续流程
+    void livoxCloudHandler(const livox_ros_driver2::CustomMsg::ConstPtr& livoxMsg)
+    {
+        pcl::PointCloud<PointXYZIRT> cloud;
+        cloud.reserve(livoxMsg->point_num);
+        for (const auto &src : livoxMsg->points)
+        {
+            // tag bit[5:4] 为回波序号，只保留第一回波（0x00/0x10），剔除噪点
+            const uint8_t returnTag = src.tag & 0x30;
+            if (returnTag != 0x00 && returnTag != 0x10)
+                continue;
+            if (!std::isfinite(src.x) || !std::isfinite(src.y) || !std::isfinite(src.z))
+                continue;
+            if (src.x == 0.0f && src.y == 0.0f && src.z == 0.0f)
+                continue;
+
+            PointXYZIRT dst;
+            dst.x = src.x;
+            dst.y = src.y;
+            dst.z = src.z;
+            dst.intensity = src.reflectivity;
+            dst.ring = src.line;
+            dst.time = src.offset_time * 1e-9f;   // ns -> s，相对 header.stamp
+            cloud.push_back(dst);
+        }
+        if (cloud.empty())
+            return;
+        cloud.is_dense = true;
+
+        sensor_msgs::PointCloud2Ptr cloudMsg(new sensor_msgs::PointCloud2());
+        pcl::toROSMsg(cloud, *cloudMsg);
+        cloudMsg->header = livoxMsg->header;
+        cloudHandler(cloudMsg);
+    }
+#endif
+
     bool cachePointCloud(const sensor_msgs::PointCloud2ConstPtr& laserCloudMsg)
     {
         // cache point cloud
@@ -212,7 +267,7 @@ public:
         // convert cloud
         currentCloudMsg = std::move(cloudQueue.front());
         cloudQueue.pop_front();
-        if (sensor == SensorType::VELODYNE || sensor == SensorType::LIVOX)
+        if (sensor == SensorType::VELODYNE || sensor == SensorType::LIVOX || sensor == SensorType::LIVOX_CUSTOM)
         {
             pcl::moveFromROSMsg(currentCloudMsg, *laserCloudIn);
         }

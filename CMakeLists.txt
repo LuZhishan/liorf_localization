@@ -22,6 +22,16 @@ find_package(catkin REQUIRED COMPONENTS
   visualization_msgs
 )
 
+# 可选：livox_ros_driver2，用于直接订阅 Livox CustomMsg（sensor: livox_custom）
+find_package(livox_ros_driver2 QUIET)
+if(livox_ros_driver2_FOUND)
+  message(STATUS "liorf_localization: livox_ros_driver2 found, enable 'livox_custom' sensor")
+  add_definitions(-DLIORF_WITH_LIVOX)
+  include_directories(${livox_ros_driver2_INCLUDE_DIRS})
+else()
+  message(STATUS "liorf_localization: livox_ros_driver2 not found, 'livox_custom' sensor disabled")
+endif()
+
 find_package(OpenMP REQUIRED)
 find_package(PCL REQUIRED QUIET)
 find_package(OpenCV REQUIRED QUIET)
@@ -88,6 +98,9 @@ link_directories(
 # Range Image Projection
 add_executable(${PROJECT_NAME}_imageProjection src/imageProjection.cpp)
 add_dependencies(${PROJECT_NAME}_imageProjection ${catkin_EXPORTED_TARGETS} ${PROJECT_NAME}_generate_messages_cpp)
+if(livox_ros_driver2_FOUND)
+  add_dependencies(${PROJECT_NAME}_imageProjection ${livox_ros_driver2_EXPORTED_TARGETS})
+endif()
 target_link_libraries(${PROJECT_NAME}_imageProjection libCommonLib.so ${catkin_LIBRARIES} ${PCL_LIBRARIES} ${OpenCV_LIBRARIES})
 
 # Mapping Optimization
