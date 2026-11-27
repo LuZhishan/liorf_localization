@@ -96,6 +96,9 @@ public:
     bool savePCD;
     string savePCDDirectory;
 
+    // Save localization trajectory
+    string savePoseFile;
+
     // Lidar Sensor Configuration
     SensorType sensor;
     int N_SCAN;
@@ -176,6 +179,7 @@ public:
 
         nh.param<bool>("liorf_localization/savePCD", savePCD, false);
         nh.param<std::string>("liorf_localization/savePCDDirectory", savePCDDirectory, "/Downloads/LOAM/");
+        nh.param<std::string>("liorf_localization/savePoseFile", savePoseFile, "");
 
         std::string sensorStr;
         nh.param<std::string>("liorf_localization/sensor", sensorStr, "");

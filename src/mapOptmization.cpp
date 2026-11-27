@@ -151,6 +151,9 @@ public:
     bool system_initialized = false;
     float initialize_pose[6];
 
+    // 定位轨迹输出：timestamp tx ty tz qx qy qz qw
+    std::ofstream poseFile;
+
     mapOptimization()
     {
         ISAM2Params parameters;
@@ -190,6 +193,39 @@ public:
 
         allocateMemory();
         loadGlobalMap();
+        openPoseFile();
+    }
+
+    ~mapOptimization()
+    {
+        if (poseFile.is_open())
+            poseFile.close();
+    }
+
+    void openPoseFile()
+    {
+        if (savePoseFile.empty())
+            return;
+        poseFile.open(savePoseFile, std::ios::out | std::ios::trunc);
+        if (!poseFile.is_open())
+        {
+            ROS_ERROR_STREAM("Failed to open pose file: " << savePoseFile);
+            return;
+        }
+        poseFile << "# timestamp tx ty tz qx qy qz qw" << std::endl;
+        ROS_INFO_STREAM("Saving localization poses to: " << savePoseFile);
+    }
+
+    void savePose(const nav_msgs::Odometry& odom)
+    {
+        if (!poseFile.is_open())
+            return;
+        const auto& p = odom.pose.pose.position;
+        const auto& q = odom.pose.pose.orientation;
+        poseFile << std::fixed << std::setprecision(6) << odom.header.stamp.toSec() << " "
+                 << std::setprecision(9) << p.x << " " << p.y << " " << p.z << " "
+                 << q.x << " " << q.y << " " << q.z << " " << q.w << "\n";
+        poseFile.flush();
     }
 
     void allocateMemory()
@@ -1609,6 +1645,7 @@ public:
         laserOdometryROS.pose.pose.position.z = transformTobeMapped[5];
         laserOdometryROS.pose.pose.orientation = tf::createQuaternionMsgFromRollPitchYaw(transformTobeMapped[0], transformTobeMapped[1], transformTobeMapped[2]);
         pubLaserOdometryGlobal.publish(laserOdometryROS);
+        savePose(laserOdometryROS);
         
         // Publish TF
         static tf::TransformBroadcaster br;
