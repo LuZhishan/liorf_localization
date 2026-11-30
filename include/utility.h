@@ -26,6 +26,7 @@
 #include <pcl/common/common.h>
 #include <pcl/common/transforms.h>
 #include <pcl/registration/icp.h>
+#include <pcl/registration/ndt.h>
 #include <pcl/io/pcd_io.h>
 #include <pcl/filters/filter.h>
 #include <pcl/filters/voxel_grid.h>
@@ -134,6 +135,13 @@ public:
     float z_tollerance; 
     float rotation_tollerance;
 
+    // Prior-map initialization alignment: "icp" or "ndt"
+    string initAlignMethod;
+    float ndtResolution;
+    float ndtStepSize;
+    float ndtOulierRatio;
+    float initInlierDist;
+
     // CPU Params
     int numberOfCores;
     double mappingProcessInterval;
@@ -240,6 +248,13 @@ public:
 
         nh.param<float>("liorf_localization/z_tollerance", z_tollerance, FLT_MAX);
         nh.param<float>("liorf_localization/rotation_tollerance", rotation_tollerance, FLT_MAX);
+
+        nh.param<std::string>("liorf_localization/initAlignMethod", initAlignMethod, "icp");
+        std::transform(initAlignMethod.begin(), initAlignMethod.end(), initAlignMethod.begin(), ::tolower);
+        nh.param<float>("liorf_localization/ndtResolution", ndtResolution, 2.0);
+        nh.param<float>("liorf_localization/ndtStepSize", ndtStepSize, 0.1);
+        nh.param<float>("liorf_localization/ndtOulierRatio", ndtOulierRatio, 0.55);
+        nh.param<float>("liorf_localization/initInlierDist", initInlierDist, 0.3);
 
         nh.param<int>("liorf_localization/numberOfCores", numberOfCores, 2);
         nh.param<double>("liorf_localization/mappingProcessInterval", mappingProcessInterval, 0.15);

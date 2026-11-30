@@ -23,6 +23,13 @@ liorf_localization:
   savePCDDirectory: "/Downloads/LOAM/"        # in your home folder, starts and ends with "/". Warning: the code deletes "LOAM" folder then recreates it. See "mapOptimization" for implementation
   savePoseFile: "/home/workspace/pose/pose.txt"                            # absolute path of localization trajectory txt (timestamp tx ty tz qx qy qz qw), one line per frame; empty: disabled
 
+  # Prior-map initialization alignment (systemInitialize): icp / ndt
+  initAlignMethod: icp                         # icp: point-to-point ICP (max correspondence 20m); ndt: Normal Distributions Transform
+  ndtResolution: 2.0                           # ndt voxel size (m), larger -> wider convergence basin (1.0~2.0 outdoor)
+  ndtStepSize: 0.1                             # ndt Newton step size
+  ndtOulierRatio: 0.55                         # ndt outlier ratio
+  initInlierDist: 0.3                          # m, point-to-map NN distance below this counts as inlier when evaluating init alignment
+
   # Sensor Settings
   sensor: livox_custom                        # lidar sensor type, 'velodyne' or 'ouster' or 'livox' or 'robosense' or 'mulran' or 'livox_custom' (livox_ros_driver2/CustomMsg)
   N_SCAN: 4                                   # number of lidar channel (MID360: 4)

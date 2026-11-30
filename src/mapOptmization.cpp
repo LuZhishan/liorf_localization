@@ -17,6 +17,8 @@
 
 #include <gtsam/nonlinear/ISAM2.h>
 
+#include <chrono>
+
 using namespace gtsam;
 
 using symbol_shorthand::X; // Pose3 (x,y,z,r,p,y)
@@ -357,12 +359,30 @@ public:
           return false;
         }
 
-        static pcl::IterativeClosestPoint<PointType, PointType> icp;
-        icp.setMaxCorrespondenceDistance(20);
-        icp.setMaximumIterations(100);
-        icp.setTransformationEpsilon(1e-6);
-        icp.setEuclideanFitnessEpsilon(1e-6);
-        icp.setRANSACIterations(0);
+        static pcl::Registration<PointType, PointType>::Ptr aligner;
+        if (!aligner)
+        {
+            if (initAlignMethod == "ndt")
+            {
+                pcl::NormalDistributionsTransform<PointType, PointType>::Ptr ndt(new pcl::NormalDistributionsTransform<PointType, PointType>());
+                ndt->setResolution(ndtResolution);
+                ndt->setStepSize(ndtStepSize);
+                ndt->setOulierRatio(ndtOulierRatio);
+                aligner = ndt;
+            }
+            else
+            {
+                if (initAlignMethod != "icp")
+                    ROS_WARN_STREAM("Unknown initAlignMethod '" << initAlignMethod << "', fall back to icp");
+                pcl::IterativeClosestPoint<PointType, PointType>::Ptr icp(new pcl::IterativeClosestPoint<PointType, PointType>());
+                icp->setMaxCorrespondenceDistance(20);
+                icp->setRANSACIterations(0);
+                aligner = icp;
+            }
+            aligner->setMaximumIterations(100);
+            aligner->setTransformationEpsilon(1e-6);
+            aligner->setEuclideanFitnessEpsilon(1e-6);
+        }
 
         Eigen::Affine3f initialize_affine = trans2Affine3f(initialize_pose);
 
@@ -370,13 +390,49 @@ public:
         pcl::PointCloud<PointType>::Ptr result(new pcl::PointCloud<PointType>());
         pcl::transformPointCloud(*laserCloudSurfLast, *out_cloud, initialize_affine);
         // Align clouds
-        icp.setInputSource(out_cloud);
-        icp.setInputTarget(laserCloudSurfFromMapDS);
-        icp.align(*result);
+        auto timeStart = std::chrono::steady_clock::now();
+        aligner->setInputSource(out_cloud);
+        aligner->setInputTarget(laserCloudSurfFromMapDS);
+        aligner->align(*result);
+        double alignTimeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - timeStart).count();
 
         Eigen::Affine3f correctionLidarFrame;
         float x, y, z, roll, pitch, yaw;
-        correctionLidarFrame = icp.getFinalTransformation();
+        correctionLidarFrame = aligner->getFinalTransformation();
+
+        // evaluate the alignment against the prior map:
+        // fitness = mean squared NN distance of all points, inlier = NN distance < initInlierDist
+        double fitnessScore = 0.0, inlierSqDistSum = 0.0;
+        int inlierNum = 0;
+        pcl::PointCloud<PointType>::Ptr aligned_cloud(new pcl::PointCloud<PointType>());
+        pcl::transformPointCloud(*out_cloud, *aligned_cloud, correctionLidarFrame);
+        std::vector<int> pointSearchInd;
+        std::vector<float> pointSearchSqDis;
+        for (size_t i = 0; i < aligned_cloud->size(); ++i)
+        {
+            PointType pointSel = aligned_cloud->points[i];
+            kdtreeSurfFromMap->nearestKSearch(pointSel, 1, pointSearchInd, pointSearchSqDis);
+            float sqDis = pointSearchSqDis[0];
+            fitnessScore += sqDis;
+            if (sqDis < initInlierDist * initInlierDist)
+            {
+                inlierNum++;
+                inlierSqDistSum += sqDis;
+            }
+        }
+        int alignedNum = aligned_cloud->size();
+        fitnessScore /= std::max(alignedNum, 1);
+        double inlierRatio = alignedNum > 0 ? (double)inlierNum / alignedNum : 0.0;
+        double inlierRmse = inlierNum > 0 ? sqrt(inlierSqDistSum / inlierNum) : -1.0;
+
+        float correctionTrans = correctionLidarFrame.translation().norm();
+        float correctionAngle = pcl::rad2deg(acos(std::max(-1.0f, std::min(1.0f, (correctionLidarFrame.rotation().trace() - 1.0f) * 0.5f))));
+
+        ROS_INFO_STREAM("[init] method=" << initAlignMethod << " converged=" << aligner->hasConverged()
+                       << " time=" << alignTimeMs << "ms fitness=" << fitnessScore
+                       << " inlier_ratio=" << inlierRatio * 100.0 << "% inlier_rmse=" << inlierRmse
+                       << "m corr_t=" << correctionTrans << "m corr_r=" << correctionAngle << "deg");
+
         Eigen::Affine3f tCorrect = correctionLidarFrame * initialize_affine;
         pcl::getTranslationAndEulerAngles (tCorrect, x, y, z, roll, pitch, yaw);
 
@@ -392,7 +448,10 @@ public:
         *cloudOut += *transformPointCloud(laserCloudSurfLast, &thisPose6D);
         publishCloud(pubRecentKeyFrame, cloudOut, timeLaserInfoStamp, mapFrame);
 
-        if (icp.hasConverged() && icp.getFitnessScore() < 0.3)
+        std::cout << "init result pose: \n" << transformTobeMapped[3] << "\n" << transformTobeMapped[4] << "\n" << transformTobeMapped[5] << "\n" 
+                  << transformTobeMapped[0] << "\n" << transformTobeMapped[1] << "\n" << transformTobeMapped[2] << std::endl;
+
+        if (aligner->hasConverged() && fitnessScore < 0.3)
         {
             ROS_INFO("initialize pose sucessful");
             system_initialized = true;
