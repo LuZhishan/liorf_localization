@@ -30,6 +30,11 @@ liorf_localization:
   ndtOulierRatio: 0.55                         # ndt outlier ratio
   initInlierDist: 0.3                          # m, point-to-map NN distance below this counts as inlier when evaluating init alignment
 
+  # Scan-context global relocalization (used when no pose is given from RViz): needs ScanContext.txt saved by liorf next to GlobalMap.pcd
+  autoReloc: true                             # query the current scan against the prior keyframe db, then refine each candidate with initAlignMethod
+  relocNumCandidates: 3                       # number of scan-context candidates to verify with ICP/NDT (best first, stop at the first accepted)
+  relocScDistThres: 0.3                       # scan-context distance threshold for a candidate to be accepted (0.1-0.15 strict, 0.3-0.5 loose, rely on ICP verification)
+
   # Sensor Settings
   sensor: livox_custom                        # lidar sensor type, 'velodyne' or 'ouster' or 'livox' or 'robosense' or 'mulran' or 'livox_custom' (livox_ros_driver2/CustomMsg)
   N_SCAN: 4                                   # number of lidar channel (MID360: 4)

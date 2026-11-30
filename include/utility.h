@@ -142,6 +142,11 @@ public:
     float ndtOulierRatio;
     float initInlierDist;
 
+    // Scan-context global relocalization against the prior keyframe db (ScanContext.txt next to GlobalMap.pcd)
+    bool autoReloc;
+    int relocNumCandidates;
+    double relocScDistThres;
+
     // CPU Params
     int numberOfCores;
     double mappingProcessInterval;
@@ -255,6 +260,10 @@ public:
         nh.param<float>("liorf_localization/ndtStepSize", ndtStepSize, 0.1);
         nh.param<float>("liorf_localization/ndtOulierRatio", ndtOulierRatio, 0.55);
         nh.param<float>("liorf_localization/initInlierDist", initInlierDist, 0.3);
+
+        nh.param<bool>("liorf_localization/autoReloc", autoReloc, true);
+        nh.param<int>("liorf_localization/relocNumCandidates", relocNumCandidates, 3);
+        nh.param<double>("liorf_localization/relocScDistThres", relocScDistThres, 0.3);
 
         nh.param<int>("liorf_localization/numberOfCores", numberOfCores, 2);
         nh.param<double>("liorf_localization/mappingProcessInterval", mappingProcessInterval, 0.15);

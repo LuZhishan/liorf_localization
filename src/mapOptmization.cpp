@@ -1,4 +1,5 @@
 #include "utility.h"
+#include "Scancontext.h"
 #include "liorf_localization/cloud_info.h"
 #include "liorf_localization/save_map.h"
 
@@ -153,6 +154,11 @@ public:
     bool system_initialized = false;
     float initialize_pose[6];
 
+    // Scan-context global relocalization: prior keyframe db (ScanContext.txt next to GlobalMap.pcd, written by liorf saveMapService)
+    SCManager scManager;
+    pcl::PointCloud<PointTypePose>::Ptr scKeyPoses6D;
+    bool has_sc_db = false;
+
     // 定位轨迹输出：timestamp tx ty tz qx qy qz qw
     std::ofstream poseFile;
 
@@ -195,6 +201,8 @@ public:
 
         allocateMemory();
         loadGlobalMap();
+        scManager.SC_DIST_THRES = relocScDistThres;
+        loadScanContextDB();
         openPoseFile();
     }
 
@@ -285,6 +293,61 @@ public:
         publishCloud(pubGlobalMap, laserCloudSurfFromMapDS, ros::Time::now(), mapFrame);   
     }
 
+    // Scan-context keyframe db for global relocalization. Written by liorf saveMapService, one keyframe per line:
+    // x y z roll pitch yaw  followed by PC_NUM_RING x PC_NUM_SECTOR bin heights (row-major, meters)
+    void loadScanContextDB()
+    {
+        scKeyPoses6D.reset(new pcl::PointCloud<PointTypePose>());
+
+        std::string file = std::getenv("HOME") + savePCDDirectory + "ScanContext.txt";
+        std::ifstream ifs(file);
+        if (!ifs)
+        {
+            ROS_WARN_STREAM("Scan-context db not found: " << file << " (auto relocalization unavailable, use /initialpose)");
+            return;
+        }
+
+        const int numRing = scManager.PC_NUM_RING, numSector = scManager.PC_NUM_SECTOR;
+        std::string line;
+        while (std::getline(ifs, line))
+        {
+            if (line.empty() || line[0] == '#')
+                continue;
+
+            std::istringstream iss(line);
+            PointTypePose pose{};
+            if (!(iss >> pose.x >> pose.y >> pose.z >> pose.roll >> pose.pitch >> pose.yaw))
+            {
+                ROS_ERROR_STREAM("Malformed pose in " << file << ", stop loading");
+                break;
+            }
+
+            Eigen::MatrixXd sc(numRing, numSector);
+            bool ok = true;
+            for (int r = 0; r < numRing && ok; ++r)
+                for (int c = 0; c < numSector; ++c)
+                    if (!(iss >> sc(r, c))) { ok = false; break; }
+            if (!ok)
+            {
+                ROS_ERROR_STREAM("Malformed scan context in " << file << " (expect " << numRing << "x" << numSector << " bins), stop loading");
+                break;
+            }
+
+            scKeyPoses6D->push_back(pose);
+            scManager.addScancontextAndKeys(sc);
+        }
+
+        if (scKeyPoses6D->empty())
+        {
+            ROS_WARN_STREAM("Empty scan-context db: " << file);
+            return;
+        }
+
+        scManager.buildTree();
+        has_sc_db = true;
+        ROS_INFO_STREAM("Loaded scan-context db: " << scKeyPoses6D->size() << " keyframes from " << file);
+    }
+
     // add by yjz_lucky_boy
     void initialposeHandler(const geometry_msgs::PoseWithCovarianceStamped::ConstPtr &msgIn) 
     {
@@ -353,38 +416,100 @@ public:
         if (!has_global_map)
           return false;
 
-        if(!has_initialize_pose)
+        if (has_initialize_pose)
+        {
+            // 1) manual pose from RViz
+            if (alignToPriorMap(initialize_pose, "manual"))
+                return true;
+            has_initialize_pose = false; // a rejected manual pose is discarded, wait for a new one from RViz
+            return false;
+        }
+
+        if (!autoReloc || !has_sc_db)
         {
           ROS_WARN("need initilize pose from rviz.");
           return false;
         }
 
+        // 2) no manual pose: scan-context global relocalization against the prior keyframe db
+        return relocalizeByScanContext();
+    }
+
+    // build the initAlignMethod aligner once (icp: point-to-point ICP; ndt: Normal Distributions Transform)
+    pcl::Registration<PointType, PointType>::Ptr getAligner()
+    {
         static pcl::Registration<PointType, PointType>::Ptr aligner;
-        if (!aligner)
+        if (aligner)
+            return aligner;
+
+        if (initAlignMethod == "ndt")
         {
-            if (initAlignMethod == "ndt")
-            {
-                pcl::NormalDistributionsTransform<PointType, PointType>::Ptr ndt(new pcl::NormalDistributionsTransform<PointType, PointType>());
-                ndt->setResolution(ndtResolution);
-                ndt->setStepSize(ndtStepSize);
-                ndt->setOulierRatio(ndtOulierRatio);
-                aligner = ndt;
-            }
-            else
-            {
-                if (initAlignMethod != "icp")
-                    ROS_WARN_STREAM("Unknown initAlignMethod '" << initAlignMethod << "', fall back to icp");
-                pcl::IterativeClosestPoint<PointType, PointType>::Ptr icp(new pcl::IterativeClosestPoint<PointType, PointType>());
-                icp->setMaxCorrespondenceDistance(20);
-                icp->setRANSACIterations(0);
-                aligner = icp;
-            }
-            aligner->setMaximumIterations(100);
-            aligner->setTransformationEpsilon(1e-6);
-            aligner->setEuclideanFitnessEpsilon(1e-6);
+            pcl::NormalDistributionsTransform<PointType, PointType>::Ptr ndt(new pcl::NormalDistributionsTransform<PointType, PointType>());
+            ndt->setResolution(ndtResolution);
+            ndt->setStepSize(ndtStepSize);
+            ndt->setOulierRatio(ndtOulierRatio);
+            aligner = ndt;
+        }
+        else
+        {
+            if (initAlignMethod != "icp")
+                ROS_WARN_STREAM("Unknown initAlignMethod '" << initAlignMethod << "', fall back to icp");
+            pcl::IterativeClosestPoint<PointType, PointType>::Ptr icp(new pcl::IterativeClosestPoint<PointType, PointType>());
+            icp->setMaxCorrespondenceDistance(20);
+            icp->setRANSACIterations(0);
+            aligner = icp;
+        }
+        aligner->setMaximumIterations(100);
+        aligner->setTransformationEpsilon(1e-6);
+        aligner->setEuclideanFitnessEpsilon(1e-6);
+        return aligner;
+    }
+
+    // Global relocalization without a manual pose: describe the current scan with Scan Context, retrieve the
+    // nearest prior keyframes and use T_map_keyframe * Rz(yaw diff) as the aligner initial guess. Every candidate
+    // is verified by alignToPriorMap; the first one that passes wins, otherwise the next scan is tried again.
+    bool relocalizeByScanContext()
+    {
+        auto timeStart = std::chrono::steady_clock::now();
+        Eigen::MatrixXd scQuery = scManager.makeScancontext(*laserCloudSurfLast);
+        std::vector<SCCandidate> candidates = scManager.findCandidates(scQuery, relocNumCandidates);
+        double queryTimeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - timeStart).count();
+
+        if (candidates.empty())
+        {
+            ROS_WARN_STREAM_THROTTLE(2.0, "[reloc] no scan-context match below " << relocScDistThres << " (query " << queryTimeMs << "ms)");
+            return false;
+        }
+        ROS_INFO_STREAM("[reloc] " << candidates.size() << " candidate(s), query " << queryTimeMs << "ms");
+
+        // yaw sign convention (yaw_query - yaw_keyframe == -sector_shift * 6 deg) is verified by scripts/_diag/sc_reloc_test.cpp
+        for (const auto& c : candidates)
+        {
+            const PointTypePose& keyPose = scKeyPoses6D->points[c.idx];
+
+            // same position as the keyframe, rotated about the lidar center (scan context is centered on the lidar)
+            Eigen::Affine3f guessAffine = pclPointToAffine3f(keyPose) * Eigen::Affine3f(Eigen::AngleAxisf(c.yawDiffRad, Eigen::Vector3f::UnitZ()));
+            float guess[6];
+            pcl::getTranslationAndEulerAngles(guessAffine, guess[3], guess[4], guess[5], guess[0], guess[1], guess[2]);
+
+            ROS_INFO_STREAM("[reloc] try keyframe " << c.idx << " sc_dist=" << c.dist << " yaw_diff=" << pcl::rad2deg(c.yawDiffRad) << "deg"
+                           << " guess=(" << guess[3] << ", " << guess[4] << ", " << guess[5] << ", " << pcl::rad2deg(guess[2]) << "deg)");
+            if (alignToPriorMap(guess, "reloc"))
+                return true;
         }
 
-        Eigen::Affine3f initialize_affine = trans2Affine3f(initialize_pose);
+        ROS_WARN_STREAM("[reloc] all " << candidates.size() << " candidate(s) rejected by " << initAlignMethod << " alignment");
+        return false;
+    }
+
+    // Place the current scan at init_pose[6] (roll pitch yaw x y z), refine it against the prior map with the
+    // aligner and evaluate the result against the map. On success transformTobeMapped and system_initialized are set
+    // and the aligned scan is published. `source` tags the log lines (manual / reloc).
+    bool alignToPriorMap(float init_pose[6], const std::string& source)
+    {
+        pcl::Registration<PointType, PointType>::Ptr aligner = getAligner();
+
+        Eigen::Affine3f initialize_affine = trans2Affine3f(init_pose);
 
         pcl::PointCloud<PointType>::Ptr out_cloud(new pcl::PointCloud<PointType>());
         pcl::PointCloud<PointType>::Ptr result(new pcl::PointCloud<PointType>());
@@ -428,7 +553,7 @@ public:
         float correctionTrans = correctionLidarFrame.translation().norm();
         float correctionAngle = pcl::rad2deg(acos(std::max(-1.0f, std::min(1.0f, (correctionLidarFrame.rotation().trace() - 1.0f) * 0.5f))));
 
-        ROS_INFO_STREAM("[init] method=" << initAlignMethod << " converged=" << aligner->hasConverged()
+        ROS_INFO_STREAM("[" << source << "] method=" << initAlignMethod << " converged=" << aligner->hasConverged()
                        << " time=" << alignTimeMs << "ms fitness=" << fitnessScore
                        << " inlier_ratio=" << inlierRatio * 100.0 << "% inlier_rmse=" << inlierRmse
                        << "m corr_t=" << correctionTrans << "m corr_r=" << correctionAngle << "deg");
@@ -453,14 +578,13 @@ public:
 
         if (aligner->hasConverged() && fitnessScore < 0.3)
         {
-            ROS_INFO("initialize pose sucessful");
+            ROS_INFO_STREAM(source << " initialize pose sucessful");
             system_initialized = true;
             return true;
-        } 
+        }
         else
         {
-            ROS_ERROR("initialize pose failed");
-            has_initialize_pose = false;
+            ROS_ERROR_STREAM(source << " initialize pose failed");
             system_initialized = false;
             return false;
         }
