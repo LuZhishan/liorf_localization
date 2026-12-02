@@ -51,11 +51,13 @@ liorf_localization:
   imuRPYWeight: 0.01
 
   # Extrinsics: T_lb (lidar -> imu)
-  # MID360 built-in IMU axes are aligned with the lidar frame
+  # MID360 built-in IMU axes are aligned with the RAW lidar frame. The driver
+  # rotates the point cloud by its extrinsic (pitch +15 deg about y) but not the
+  # IMU, so extrinsicRot rotates the IMU by the same +15 deg about y.
   extrinsicTrans: [-0.011, -0.02329, 0.04412]
-  extrinsicRot: [1, 0, 0,
-                 0, 1, 0,
-                 0, 0, 1]
+  extrinsicRot: [ 0.965926, 0.000000, 0.258819,
+                  0.000000, 1.000000, 0.000000,
+                 -0.258819, 0.000000, 0.965926]
 
   # This parameter is set only when the 9-axis IMU is used, but it must be a high-precision IMU. e.g. MTI-680
   extrinsicRPY: [1, 0, 0,
