@@ -123,7 +123,7 @@ public:
         if (sensor == SensorType::LIVOX_CUSTOM)
         {
 #ifdef LIORF_WITH_LIVOX
-            subLivoxCloud = nh.subscribe<livox_ros_driver2::CustomMsg>(pointCloudTopic, 5, &ImageProjection::livoxCloudHandler, this, ros::TransportHints().tcpNoDelay());
+            subLivoxCloud = nh.subscribe<livox_ros_driver2::CustomMsg>(pointCloudTopic, 1000, &ImageProjection::livoxCloudHandler, this, ros::TransportHints().tcpNoDelay());
 #else
             ROS_ERROR("sensor 'livox_custom' requires liorf_localization to be built with livox_ros_driver2!");
             ros::shutdown();
@@ -131,11 +131,11 @@ public:
         }
         else
         {
-            subLaserCloud = nh.subscribe<sensor_msgs::PointCloud2>(pointCloudTopic, 5, &ImageProjection::cloudHandler, this, ros::TransportHints().tcpNoDelay());
+            subLaserCloud = nh.subscribe<sensor_msgs::PointCloud2>(pointCloudTopic, 1000, &ImageProjection::cloudHandler, this, ros::TransportHints().tcpNoDelay());
         }
 
         pubExtractedCloud = nh.advertise<sensor_msgs::PointCloud2> ("liorf_localization/deskew/cloud_deskewed", 1);
-        pubLaserCloudInfo = nh.advertise<liorf_localization::cloud_info> ("liorf_localization/deskew/cloud_info", 1);
+        pubLaserCloudInfo = nh.advertise<liorf_localization::cloud_info> ("liorf_localization/deskew/cloud_info", 1000);
 
         allocateMemory();
         resetParameters();

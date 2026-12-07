@@ -175,7 +175,7 @@ public:
         pubLaserOdometryIncremental = nh.advertise<nav_msgs::Odometry> ("liorf_localization/mapping/odometry_incremental", 1);
         pubPath                     = nh.advertise<nav_msgs::Path>("liorf_localization/mapping/path", 1);
 
-        subCloud = nh.subscribe<liorf_localization::cloud_info>("liorf_localization/deskew/cloud_info", 1, &mapOptimization::laserCloudInfoHandler, this, ros::TransportHints().tcpNoDelay());
+        subCloud = nh.subscribe<liorf_localization::cloud_info>("liorf_localization/deskew/cloud_info", 1000, &mapOptimization::laserCloudInfoHandler, this, ros::TransportHints().tcpNoDelay());
         subGPS   = nh.subscribe<nav_msgs::Odometry> (gpsTopic, 200, &mapOptimization::gpsHandler, this, ros::TransportHints().tcpNoDelay());
         subLoop  = nh.subscribe<std_msgs::Float64MultiArray>("lio_loop/loop_closure_detection", 1, &mapOptimization::loopInfoHandler, this, ros::TransportHints().tcpNoDelay());
 
@@ -393,6 +393,8 @@ public:
               if(!systemInitialize())
                 return;
 
+            auto frameStart = std::chrono::steady_clock::now();
+
             updateInitialGuess();
 
             extractSurroundingKeyFrames();
@@ -408,6 +410,16 @@ public:
             publishOdometry();
 
             publishFrames();
+
+            // 每帧处理耗时统计（不含初始化帧），每 500 帧打印一次
+            static int statFrames = 0;
+            static double statSumMs = 0.0, statMaxMs = 0.0;
+            double frameMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frameStart).count();
+            ++statFrames;
+            statSumMs += frameMs;
+            statMaxMs = std::max(statMaxMs, frameMs);
+            if (statFrames % 500 == 0)
+                ROS_INFO("[timing] frames=%d avg=%.2fms max=%.2fms", statFrames, statSumMs / statFrames, statMaxMs);
         }
     }
 
