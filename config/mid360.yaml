@@ -54,7 +54,8 @@ liorf_localization:
   # MID360 built-in IMU axes are aligned with the RAW lidar frame. The driver
   # rotates the point cloud by its extrinsic (pitch +15 deg about y) but not the
   # IMU, so extrinsicRot rotates the IMU by the same +15 deg about y.
-  extrinsicTrans: [-0.011, -0.02329, 0.04412]
+  # extrinsicTrans = R * t_raw, t_raw = [-0.011, -0.02329, 0.04412] (IMU position in raw lidar frame).
+  extrinsicTrans: [0.000794, -0.02329, 0.045464]
   extrinsicRot: [ 0.965926, 0.000000, 0.258819,
                   0.000000, 1.000000, 0.000000,
                  -0.258819, 0.000000, 0.965926]
